@@ -5,7 +5,7 @@ AstrBot 插件：安静采集指定 QQ 群的全部消息、公告与群文件�
 ## 已验证环境
 
 - AstrBot：本机实测 **4.26.7**（Windows 桌面版 Tauri 后端）。`metadata.yaml` 声明 `astrbot_version: ">=4.26,<4.31"`；4.30.x 未在本机实测，升级前请先在测试群复核。
-- QQ 接入：**LLBot（LuckyLillia Desktop）的 OneBot 11 实现**，通过反向 WebSocket 连接到 AstrBot 的 `aiocqhttp` 适配器。本机实测 LLBot `plugin-onebot11` 1.3.0。NapCat 不是本项目目标，不要再按 NapCat 配置。
+- QQ 接入：**LLBot（LuckyLillia Desktop）的 OneBot 11 实现**，通过反向 WebSocket 连接到 AstrBot 的 `aiocqhttp` 适配器。本机实测 LLBot `plugin-onebot11` 1.3.0。NapCat 不是本项目目标，不再按 NapCat 配置。
 - 模型：AstrBot 中已配置可用的 DeepSeek 提供商；本机实测使用 `deepseek/deepseek-flash` 做过一次合成数据的真实摘要调用。
 - 平台标识：`metadata.yaml` 只声明 `aiocqhttp`。LLBot 是 OneBot 11 协议实现，AstrBot 侧仍使用标准 `aiocqhttp` 适配器，不需要写 `llbot`。
 
