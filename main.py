@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
@@ -15,7 +16,16 @@ from .qq_digest.handler import EventHandler
 from .qq_digest.llm import AstrBotLLMClient
 from .qq_digest.messenger import AstrBotMessenger
 from .qq_digest.onebot import OneBotReader
+from .qq_digest.originals import OriginalStore
 from .qq_digest.service import QQDigestService
+from .qq_digest.storage import (
+    MAIN_DB_NAME,
+    ORIGINALS_DB_NAME,
+    StorageUnavailable,
+    migrate_storage,
+    remember_storage_dir,
+    resolve_storage_dir,
+)
 
 # 高于本机其他插件使用的处理器优先级，保证受监控群的事件先被本插件拦截。
 EVENT_PRIORITY = 1_000_000_000
@@ -60,8 +70,32 @@ class QQDigestPlugin(Star):
         self.config = config
         self.cfg = load_config(config)
         self.logger = logger
-        self.data_dir = _resolve_data_dir()
-        self.db = Database(self.data_dir / "qq_digest.sqlite3")
+        self.default_data_dir = _resolve_data_dir()
+        self.storage_error = ""
+        storage_ready = False
+        self.db = None
+        self.originals = None
+        try:
+            self.data_dir = resolve_storage_dir(self.default_data_dir, self.cfg.storage_dir)
+            copied = migrate_storage(self.default_data_dir, self.data_dir)
+            if copied:
+                self.logger.info("旧数据库已复制到自定义存储目录：%s", ", ".join(copied))
+            self.db = Database(self.data_dir / MAIN_DB_NAME)
+            if self.cfg.originals_enabled:
+                self.originals = OriginalStore(self.data_dir / ORIGINALS_DB_NAME)
+            remember_storage_dir(self.default_data_dir, self.data_dir)
+            storage_ready = True
+        except Exception as exc:
+            self.storage_error = str(exc) if isinstance(exc, StorageUnavailable) else f"{type(exc).__name__}: {exc}"
+            if self.db is not None:
+                self.db.close()
+            if self.originals is not None:
+                self.originals.close()
+            self.data_dir = self.default_data_dir
+            self.db = Database(":memory:")
+            self.originals = None
+            self.logger.error("QQ 摘要存储不可用，已禁用采集：%s", self.storage_error)
+        self.cfg = replace(self.cfg, storage_ready=storage_ready)
         self.messenger = AstrBotMessenger(
             self.context,
             self.db,
@@ -78,6 +112,7 @@ class QQDigestPlugin(Star):
             messenger=self.messenger,
             reader=self.reader,
             logger=self.logger,
+            originals=self.originals,
         )
         self.handler = EventHandler(
             service=self.service,
@@ -86,11 +121,12 @@ class QQDigestPlugin(Star):
         )
         self._closed = False
         self.logger.info(
-            "QQ 摘要插件已初始化：数据目录=%s，群=%d，目标=%s，provider=%s",
+            "QQ 摘要插件已初始化：数据目录=%s，群=%d，目标=%s，provider=%s，原文库=%s",
             self.data_dir,
             len(self.cfg.monitored_groups),
             "已配置" if self.cfg.has_target else "未配置",
             self.cfg.provider_id or "未配置",
+            "启用" if self.originals is not None else "未启用/不可用",
         )
         for warning in self.cfg.warnings:
             self.logger.warning("QQ 摘要配置提示：%s", warning)
@@ -112,6 +148,11 @@ class QQDigestPlugin(Star):
             self.logger.error("QQ 摘要插件停止异常：%s", type(exc).__name__)
         try:
             self.db.close()
+        except Exception:
+            pass
+        try:
+            if self.originals is not None:
+                self.originals.close()
         except Exception:
             pass
 

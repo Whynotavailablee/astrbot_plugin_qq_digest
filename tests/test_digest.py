@@ -87,10 +87,10 @@ class DigestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(priorities, sorted(priorities))
         self.assertEqual(priorities[:3], [0, 1, 2])
         text = result.text
-        self.assertLess(text.index("【优先关注】"), text.index("【重要通知与待办】"))
-        self.assertIn("【@全体成员】", text)
-        self.assertIn("【群公告", text)
-        self.assertIn("【群文件】", text)
+        self.assertLess(text.index("[@全体成员]"), text.index("[群公告"))
+        self.assertLess(text.index("[群公告"), text.index("[群文件]"))
+        self.assertIn("地点：未明确", text)
+        self.assertIn("详情：/工作秘书 详情", text)
 
     async def test_invalid_or_missing_source_ids_are_dropped_and_fallback(self) -> None:
         sources = standard_sources()
@@ -142,7 +142,7 @@ class DigestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(llm.calls), 2)
         covered = {sid for item in result.items for sid in item.source_ids}
         self.assertEqual(covered, {source.source_id for source in sources})
-        self.assertIn("【优先关注】", result.text)
+        self.assertIn("[@全体成员]", result.text)
 
     async def test_batches_cover_every_source_and_final_merge_runs(self) -> None:
         sources = []
@@ -193,7 +193,7 @@ class DigestTests(unittest.IsolatedAsyncioTestCase):
         empty = await self.make_generator(empty_llm).generate([], 0, 1000)
         self.assertEqual(empty.source_count, 0)
         self.assertEqual(len(empty_llm.calls), 0)
-        self.assertIn("本时段没有采集到新增消息", empty.text)
+        self.assertIn("本时段无新增", empty.text)
 
     def test_split_output_parts_round_trip_tail(self) -> None:
         text = "段落一\n\n" + ("内容" * 1000) + "\n\nEND_MARK"
@@ -214,7 +214,8 @@ class DigestTests(unittest.IsolatedAsyncioTestCase):
             empty=True,
         )
         self.assertIn("【QQ群摘要】", text)
-        self.assertIn("概况：", text)
+        self.assertIn("时段：", text)
+        self.assertIn("本时段无新增", text)
 
 
 class _Logger:

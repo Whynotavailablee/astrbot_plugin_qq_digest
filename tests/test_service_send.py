@@ -101,6 +101,10 @@ class ServiceSendTests(unittest.IsolatedAsyncioTestCase):
                 "timezone": "UTC",
                 "catch_up": True,
                 "max_part_chars": 1000,
+                "store_original_at_all": False,
+                "store_original_notice": False,
+                "store_original_file": False,
+                "store_original_important": False,
             },
         )
         self.db.set_binding("p1", "90000", "10001", "p1:FriendMessage:10001", self.cursor)
@@ -194,7 +198,7 @@ class ServiceSendTests(unittest.IsolatedAsyncioTestCase):
         service = self.make_service(messenger=messenger, now=self.noon + 1)
         await service._service_once(now=self.noon + 1)
         self.assertEqual(len(messenger.calls), 1)
-        self.assertIn("本时段没有采集到新增消息", messenger.calls[0])
+        self.assertIn("本时段无新增", messenger.calls[0])
         self.assertEqual(self.db.get_cursor(), self.noon + 1)
 
         # 关闭空窗口提示：静默推进游标，不发送。

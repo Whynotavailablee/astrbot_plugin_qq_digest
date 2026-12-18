@@ -41,6 +41,7 @@ class SourceItem:
     notice_publish_time: int = 0
     file_meta: dict[str, Any] | None = None
     reply_meta: dict[str, Any] | None = None
+    platform_id: str = ""
 
     @property
     def group_label(self) -> str:
@@ -100,6 +101,7 @@ def build_sources(
                 image_count=int(row.get("image_count") or len(image_metas)),
                 file_metas=file_metas,
                 reply_meta=reply_meta,
+                platform_id=str(row.get("platform_id") or ""),
             ),
         )
 
@@ -129,6 +131,7 @@ def build_sources(
                 sender=str(row.get("sender_id") or ""),
                 notice_action=action,
                 notice_publish_time=publish_time,
+                platform_id=str(row.get("platform_id") or ""),
             ),
         )
 
@@ -163,6 +166,7 @@ def build_sources(
                 sender=str(row.get("uploader_name") or row.get("uploader") or ""),
                 sender_id=str(row.get("uploader") or ""),
                 file_meta=meta,
+                platform_id=str(row.get("platform_id") or ""),
             ),
         )
 

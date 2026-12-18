@@ -31,6 +31,7 @@ class FakeService:
         self.binding_calls: list[dict] = []
         self.replies: list[dict] = []
         self.test_pushes: list[dict] = []
+        self.details: list[dict] = []
         self.fail_capture = fail_capture
         self.trigger_result = (True, "已开始汇总")
 
@@ -62,6 +63,10 @@ class FakeService:
 
     async def test_push(self, **kwargs):
         self.test_pushes.append(kwargs)
+        return True, None
+
+    async def send_detail(self, **kwargs):
+        self.details.append(kwargs)
         return True, None
 
 
@@ -160,6 +165,34 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(service.replies), 3)
         self.assertEqual(len(service.test_pushes), 1)
         self.assertTrue(any("已开始汇总" in reply["text"] for reply in service.replies))
+
+    async def test_detail_command_accepts_number_and_quoted_message(self) -> None:
+        handler, service = self.make_handler()
+        event = FakeEvent(
+            private=True,
+            sender_id="10001",
+            self_id="90000",
+            message_str="工作秘书 详情 2",
+            platform_id="p1",
+        )
+        await handler.handle(event)
+        self.assertTrue(event.stopped)
+        self.assertEqual(service.details[0]["digest_id_hint"], "2")
+        self.assertEqual(service.details[0]["quoted_message_ids"], [])
+        self.assertEqual(service.details[0]["target_qq"], "10001")
+
+        event2 = FakeEvent(
+            private=True,
+            sender_id="10001",
+            self_id="90000",
+            message_str="详情",
+            platform_id="p1",
+            raw={"message": [{"type": "reply", "data": {"id": "45678"}}]},
+        )
+        await handler.handle(event2)
+        self.assertTrue(event2.stopped)
+        self.assertIsNone(service.details[1]["digest_id_hint"])
+        self.assertEqual(service.details[1]["quoted_message_ids"], ["45678"])
 
     async def test_private_natural_language_without_slash_is_not_hijacked(self) -> None:
         handler, service = self.make_handler()

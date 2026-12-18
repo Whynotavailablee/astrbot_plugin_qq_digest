@@ -226,18 +226,31 @@ def format_stats(stats: dict[str, int]) -> str:
     )
 
 
+def _item_value(item: Any, key: str, default: Any = "") -> Any:
+    if isinstance(item, dict):
+        return item.get(key, default)
+    return getattr(item, key, default)
+
+
 def _section_label(item: Any) -> str:
-    if item.kind == "at_all":
+    kind = _item_value(item, "kind")
+    if kind == "at_all":
         return "@全体成员"
-    if item.kind == "notice":
-        action = getattr(item, "notice_action", "") or ""
-        suffix = {"published": "发布", "updated": "更新", "removed": "删除"}.get(action, "")
-        return "群公告" + (f"·{suffix}" if suffix else "")
-    if item.kind == "file":
+    if kind == "notice":
+        return "群公告"
+    if kind == "file":
         return "群文件"
-    if item.priority == 3:
+    if int(_item_value(item, "priority", 4) or 4) == 3:
         return "重要"
     return "其他"
+
+
+def _compact_time(item: Any) -> str:
+    start = str(_item_value(item, "start_time") or _item_value(item, "time") or "").strip()
+    end = str(_item_value(item, "end_time") or "").strip()
+    if start and end and end != start:
+        return f"{start}~{end}"
+    return start or end
 
 
 def render_digest(
@@ -250,45 +263,146 @@ def render_digest(
     tz: Any,
     empty: bool,
 ) -> str:
-    header = [
+    """浏览用紧凑摘要：每条只有标题、群、起止时间、地点。"""
+    lines = [
         "【QQ群摘要】",
         f"时段：{format_localtime(window_start, tz)} ~ {format_localtime(window_end, tz)}",
-        "概况：" + format_stats(stats),
     ]
     if empty:
-        header.append("本时段没有采集到新增消息。")
-        return "\n".join(header)
+        lines.append("本时段无新增。")
+        return "\n".join(lines)
 
-    if overview and overview.strip():
-        header.append(overview.strip())
-    lines: list[str] = list(header)
+    for index, item in enumerate(items, start=1):
+        marker = _section_label(item)
+        group = str(getattr(item, "group", "") or "").strip()
+        time_text = _compact_time(item)
+        location = str(getattr(item, "location", "") or "").strip()
+        title = str(getattr(item, "title", "") or "").strip()
+        if not title:
+            title = str(getattr(item, "summary", "") or "").strip()[:60]
+        parts = [f"{index}. [{marker}]"]
+        if group:
+            parts.append(group)
+        if time_text:
+            parts.append(time_text)
+        parts.append(f"地点：{location or '未明确'}")
+        if title:
+            parts.append(title)
+        lines.append("｜".join(parts))
 
-    sections = [
-        ("【优先关注】", [x for x in items if x.priority <= 2]),
-        ("【重要通知与待办】", [x for x in items if x.priority == 3]),
-        ("【其他值得关注】", [x for x in items if x.priority >= 4]),
+    if items:
+        lines.append("详情：/工作秘书 详情 编号，或引用摘要消息发送“详情 编号”。")
+    return "\n".join(lines).strip()
+
+
+def render_detail(
+    digest_id: int,
+    window_start: int,
+    window_end: int,
+    items: list[Any],
+    tz: Any,
+) -> str:
+    """详情命令第一段：详细摘要（不依赖模型）。"""
+    lines = [
+        f"【摘要详情】#{int(digest_id)}",
+        f"时段：{format_localtime(window_start, tz)} ~ {format_localtime(window_end, tz)}",
     ]
-    for title, section_items in sections:
-        if not section_items:
-            continue
-        lines.append("")
-        lines.append(title)
-        for index, item in enumerate(section_items, start=1):
-            label = _section_label(item)
-            lines.append(f"{index}. 【{label}】{item.group} {item.time}")
-            title_text = (item.title or "").strip()
-            summary_text = (item.summary or "").strip()
-            if title_text:
-                lines.append(f"   标题：{title_text}")
-            if summary_text and summary_text != title_text:
-                lines.append(f"   摘要：{summary_text}")
-            extras: list[str] = []
-            if getattr(item, "owner", ""):
-                extras.append(f"负责人：{item.owner}")
-            if getattr(item, "deadline", ""):
-                extras.append(f"截止：{item.deadline}")
-            if extras:
-                lines.append("   " + "；".join(extras))
+    for index, item in enumerate(items, start=1):
+        marker = _section_label(item)
+        group = str(_item_value(item, "group") or "").strip()
+        time_text = _compact_time(item)
+        location = str(_item_value(item, "location") or "").strip()
+        title = str(_item_value(item, "title") or "").strip()
+        summary = str(_item_value(item, "summary") or "").strip()
+        head = [f"{index}. [{marker}]"]
+        if group:
+            head.append(group)
+        if time_text:
+            head.append(time_text)
+        head.append(f"地点：{location or '未明确'}")
+        lines.append("｜".join(head))
+        if title:
+            lines.append(f"标题：{title}")
+        if summary:
+            lines.append(f"摘要：{summary}")
+        extras: list[str] = []
+        if _item_value(item, "owner"):
+            extras.append(f"负责人：{_item_value(item, 'owner')}")
+        if _item_value(item, "deadline"):
+            extras.append(f"截止：{_item_value(item, 'deadline')}")
+        source_ids = _item_value(item, "source_ids", []) or []
+        if isinstance(source_ids, list) and source_ids:
+            extras.append("来源：" + ",".join(str(value) for value in source_ids))
+        if extras:
+            lines.append("｜".join(extras))
+    return "\n".join(lines).strip()
+
+
+def render_original_document(doc: dict[str, Any], tz: Any) -> str:
+    """详情命令后续消息：一条来源的原文/元数据。"""
+    # 延迟导入，避免 render 与 sources 的循环依赖。
+    import json
+
+    source_id = str(doc.get("source_id") or "")
+    source_type = str(doc.get("source_type") or "")
+    group = str(doc.get("group_name") or doc.get("group_id") or "未知群")
+    stamp = format_localtime(int(doc.get("event_time") or 0), tz)
+    lines = [
+        f"【原文｜摘要 #{doc.get('digest_id')}｜{source_id}】",
+        f"群：{group}",
+        f"时间：{stamp}",
+    ]
+    if source_type == "message":
+        lines.append(f"类型：群消息｜发送者：{doc.get('sender_name') or '未知'}")
+    elif source_type == "notice":
+        lines.append(f"类型：群公告｜发布者：{doc.get('sender_name') or '未知'}")
+    elif source_type == "file":
+        lines.append(f"类型：群文件｜上传者：{doc.get('sender_name') or '未知'}")
+    else:
+        lines.append("类型：" + (source_type or "未知"))
+
+    try:
+        meta = json.loads(str(doc.get("meta_json") or "{}"))
+    except (TypeError, ValueError):
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    if source_type == "notice":
+        action = {"published": "发布", "updated": "更新", "removed": "删除"}.get(
+            str(meta.get("notice_action") or ""),
+            "变更",
+        )
+        lines.append(f"公告状态：{action}")
+        publish_time = int(meta.get("notice_publish_time") or 0)
+        if publish_time:
+            lines.append(f"发布时间：{format_localtime(publish_time, tz)}")
+    elif source_type == "message":
+        if meta.get("at_all"):
+            lines.append("标记：@全体成员")
+        if int(meta.get("image_count") or 0):
+            lines.append(f"图片：{int(meta.get('image_count'))} 张（仅元数据）")
+        for file_meta in meta.get("file_metas") or []:
+            if isinstance(file_meta, dict):
+                lines.append(
+                    "文件："
+                    + str(file_meta.get("file") or "未命名文件")
+                    + f"（{human_size(file_meta.get('file_size'))}）"
+                )
+        reply = meta.get("reply_meta")
+        if isinstance(reply, dict):
+            sender = reply.get("sender_nickname") or reply.get("sender_id") or "未知"
+            quoted = str(reply.get("text") or "").strip()
+            lines.append(f"回复：{sender}" + (f"：{quoted[:500]}" if quoted else ""))
+    elif source_type == "file":
+        file_meta = meta.get("file_meta") if isinstance(meta.get("file_meta"), dict) else {}
+        lines.append(f"文件名：{file_meta.get('file_name') or '未命名文件'}")
+        lines.append(f"大小：{human_size(file_meta.get('file_size'))}")
+        lines.append(f"来源：{file_meta.get('source') or '未知'}")
+        lines.append("说明：仅保存文件名、大小、上传者等元数据，未下载文件内容。")
+
+    text = str(doc.get("content_text") or "")
+    lines.append("")
+    lines.append(text if text.strip() else "（无文本内容）")
     return "\n".join(lines).strip()
 
 

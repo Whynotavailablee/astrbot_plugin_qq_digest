@@ -5,6 +5,12 @@
     "default": true,
     "hint": "关闭后不采集、不轮询、不自动摘要；仍可在本人私聊中使用管理命令。"
   },
+  "storage_dir": {
+    "description": "数据存储目录（留空使用AstrBot默认插件数据目录）",
+    "type": "string",
+    "default": "",
+    "hint": "填写绝对路径，例如 D:\\AstrBotData\\qq_digest。主库 qq_digest.sqlite3 和原文库 originals.sqlite3 都存放在此目录。首次切换时会把旧库复制过去作为备份，旧文件保留；目录不可用时插件会停止采集并在状态里报错，不会静默回退到默认目录。"
+  },
   "monitored_groups": {
     "description": "监控的群号",
     "type": "text",
@@ -102,5 +108,40 @@
     "type": "bool",
     "default": true,
     "hint": "开启后，没有新消息时也私聊发送一条简短提示，便于确认任务存活。"
+  },
+  "store_original_at_all": {
+    "description": "保存@全体成员消息的原文",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后，这类消息的原文和元数据会写入独立原文库，供详情命令查看。关闭只影响以后生成的摘要。"
+  },
+  "store_original_notice": {
+    "description": "保存群公告的原文",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后，群公告事件会写入独立原文库。首次同步的基线公告不推送、也不保存为本次事件。"
+  },
+  "store_original_file": {
+    "description": "保存群文件/带文件消息的原文与文件元数据",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后，群文件上传通知、带文件消息和轮询发现的新文件会写入原文库；只保存元数据，不下载文件内容。"
+  },
+  "store_original_important": {
+    "description": "保存模型判定为重要通知/待办的消息原文",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后，被摘要模型归入重要通知、待办或需要跟进决定的消息原文会写入原文库。"
+  },
+  "original_retention_days": {
+    "description": "原文库保留天数",
+    "type": "int",
+    "default": 90,
+    "slider": {
+      "min": 1,
+      "max": 3650,
+      "step": 1
+    },
+    "hint": "原文在成功发送摘要后另保留该天数；未发送摘要引用的原文不会被清理。关闭全部原文保存开关后该值不生效。"
   }
 }

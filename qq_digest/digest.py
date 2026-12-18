@@ -37,19 +37,20 @@ kind 只能使用 "at_all"、"notice"、"file"、"important"、"other"：
 - important：其他重要通知、待办、需要跟进的决定
 - other：其他值得关注的信息
 相同或高度重复的信息请合并，保留最高优先级和全部真实 source_ids。
-group/time 字段填关键点所属的群名与时间（程序会再次校验）；owner/deadline 无法从输入确认时留空字符串。
+group 字段填关键点所属的群名；title 是浏览用短标题；start_time/end_time 填事件开始/结束时间，location 填地点；
+这些字段只能来自输入，无法确认时留空字符串。owner/deadline 无法从输入确认时也留空字符串。
 所有 @全体成员、公告、群文件相关内容都必须出现在优先关注中，不得遗漏。"""
 
 _BATCH_SYSTEM = _SYSTEM_BASE + """
 
 本次只处理一批输入，输出格式：
-{"items":[{"kind":"important","group":"群名","time":"12-17 10:00","title":"简短标题","summary":"不超过120字的要点","source_ids":["M1"],"owner":"","deadline":""}]}"""
+{"items":[{"kind":"important","group":"群名","title":"简短标题","start_time":"12-17 10:00","end_time":"12-17 10:00","location":"","summary":"不超过120字的要点","source_ids":["M1"],"owner":"","deadline":""}]}"""
 
 _FINAL_SYSTEM = _SYSTEM_BASE + """
 
 本次输出最终摘要。必须覆盖“强制保留清单”里的每一个来源（可以在一个合并条目里引用多个来源，但每个来源至少出现一次）。
 输出格式：
-{"overview":"100字以内的本时段总览","items":[{"kind":"important","group":"群名","time":"12-17 10:00","title":"简短标题","summary":"不超过120字的要点","source_ids":["M1"],"owner":"","deadline":""}]}"""
+{"overview":"100字以内的本时段总览","items":[{"kind":"important","group":"群名","title":"简短标题","start_time":"12-17 10:00","end_time":"12-17 10:00","location":"","summary":"不超过120字的要点","source_ids":["M1"],"owner":"","deadline":""}]}"""
 
 
 def parse_json_object(text: str) -> dict[str, Any] | None:
@@ -132,6 +133,9 @@ def extract_candidate_dicts(
                 "kind": kind,
                 "title": _clean_text(raw.get("title"), 200),
                 "summary": _clean_text(raw.get("summary"), 1200),
+                "start_time": _clean_text(raw.get("start_time"), 100),
+                "end_time": _clean_text(raw.get("end_time"), 100),
+                "location": _clean_text(raw.get("location"), 200),
                 "source_ids": source_ids,
                 "owner": _clean_text(raw.get("owner"), 100),
                 "deadline": _clean_text(raw.get("deadline"), 100),
@@ -175,6 +179,9 @@ def deterministic_candidate(source: SourceItem) -> dict[str, Any]:
         "kind": kind,
         "title": title,
         "summary": summary,
+        "start_time": "",
+        "end_time": "",
+        "location": "",
         "source_ids": [source.source_id],
         "owner": "",
         "deadline": "",
@@ -194,6 +201,9 @@ class DigestItem:
     owner: str = ""
     deadline: str = ""
     notice_action: str = ""
+    start_time: str = ""
+    end_time: str = ""
+    location: str = ""
 
 
 @dataclass
@@ -546,6 +556,12 @@ class DigestGenerator:
         if priority == 99 or not sources:
             return None
         group_text, time_text, display_time = self._derive_group_time(sources)
+        start_text = _clean_text(candidate.get("start_time"), 100) or time_text
+        end_display = max(source.display_time for source in sources)
+        end_text = _clean_text(candidate.get("end_time"), 100) or format_localtime(
+            end_display,
+            self.tz,
+        )
         kind = self._kind_for_priority(priority, sources)
         notice_action = ""
         if priority == 1:
@@ -565,6 +581,9 @@ class DigestGenerator:
             owner=_clean_text(candidate.get("owner"), 100),
             deadline=_clean_text(candidate.get("deadline"), 100),
             notice_action=notice_action,
+            start_time=start_text,
+            end_time=end_text,
+            location=_clean_text(candidate.get("location"), 200),
         )
 
     def _build_items(

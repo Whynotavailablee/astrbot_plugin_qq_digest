@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import time, tzinfo
+from pathlib import Path
 from typing import Any, Mapping
 
 from .timeutil import (
@@ -76,6 +77,13 @@ class PluginConfig:
     max_part_chars: int = 1800
     retention_days: int = 30
     notify_when_empty: bool = True
+    storage_dir: str = ""
+    store_original_at_all: bool = True
+    store_original_notice: bool = True
+    store_original_file: bool = True
+    store_original_important: bool = True
+    original_retention_days: int = 90
+    storage_ready: bool = True
     warnings: tuple[str, ...] = ()
 
     @property
@@ -99,12 +107,22 @@ class PluginConfig:
             and self.has_groups
             and self.has_provider
             and bool(self.schedule_times)
+            and self.storage_ready
         )
 
     @property
     def management_ready(self) -> bool:
         """是否具备响应仅本人私聊命令的条件（不要求 enabled）。"""
         return self.has_target and bool(self.schedule_times)
+
+    @property
+    def originals_enabled(self) -> bool:
+        return bool(
+            self.store_original_at_all
+            or self.store_original_notice
+            or self.store_original_file
+            or self.store_original_important
+        )
 
     def not_ready_reasons(self) -> list[str]:
         reasons: list[str] = []
@@ -118,6 +136,8 @@ class PluginConfig:
             reasons.append("provider_id 未选择可用模型提供商")
         if not self.schedule_times:
             reasons.append("schedule_times 为空或格式不正确")
+        if not self.storage_ready:
+            reasons.append("存储目录不可用")
         return reasons
 
 
@@ -166,6 +186,12 @@ def load_config(source: Mapping[str, Any] | None) -> PluginConfig:
         max_batch_chars = max_message_chars + 1000
     max_part_chars = _as_int(data.get("max_part_chars", 1800), 1800, 200, 10000)
     retention_days = _as_int(data.get("retention_days", 30), 30, 1, 3650)
+    original_retention_days = _as_int(
+        data.get("original_retention_days", 90), 90, 1, 3650,
+    )
+    storage_dir = str(data.get("storage_dir", "") or "").strip()
+    if storage_dir and not Path(storage_dir).expanduser().is_absolute():
+        warnings.append("storage_dir 不是绝对路径，将相对插件数据目录解析")
 
     return PluginConfig(
         enabled=enabled,
@@ -183,5 +209,13 @@ def load_config(source: Mapping[str, Any] | None) -> PluginConfig:
         max_part_chars=max_part_chars,
         retention_days=retention_days,
         notify_when_empty=_as_bool(data.get("notify_when_empty", True), True),
+        storage_dir=storage_dir,
+        store_original_at_all=_as_bool(data.get("store_original_at_all", True), True),
+        store_original_notice=_as_bool(data.get("store_original_notice", True), True),
+        store_original_file=_as_bool(data.get("store_original_file", True), True),
+        store_original_important=_as_bool(
+            data.get("store_original_important", True), True,
+        ),
+        original_retention_days=original_retention_days,
         warnings=tuple(warnings),
     )

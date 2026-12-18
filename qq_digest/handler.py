@@ -29,6 +29,48 @@ def command_rest(text: str) -> str | None:
     return rest.strip()
 
 
+def quoted_detail_rest(text: str, quoted_message_ids: list[str]) -> str | None:
+    """引用摘要消息后，允许直接发送“详情”或“详情 编号”，不必再带命令前缀。"""
+    if not quoted_message_ids:
+        return None
+    value = (text or "").strip()
+    if value == "详情":
+        return value
+    if value.startswith("详情") and len(value) > 2 and value[2].isspace():
+        return value
+    return None
+
+
+def quoted_message_ids(event: Any) -> list[str]:
+    """提取本事件引用消息的 message_id；只读元数据，不触发下载。"""
+    ids: list[str] = []
+    message_obj = getattr(event, "message_obj", None)
+    raw = getattr(message_obj, "raw_message", None)
+    if hasattr(raw, "get"):
+        raw_message = raw.get("message")
+        if isinstance(raw_message, list):
+            for segment in raw_message:
+                if not isinstance(segment, dict) or segment.get("type") != "reply":
+                    continue
+                data = segment.get("data")
+                if isinstance(data, dict) and data.get("id") is not None:
+                    ids.append(str(data.get("id")))
+    chain = getattr(message_obj, "message", None)
+    if isinstance(chain, (list, tuple)):
+        for component in chain:
+            if type(component).__name__ != "Reply":
+                continue
+            value = getattr(component, "id", None)
+            if value is not None:
+                ids.append(str(value))
+    # 去重并保留顺序
+    result: list[str] = []
+    for value in ids:
+        if value and value not in result:
+            result.append(value)
+    return result
+
+
 class EventHandler:
     def __init__(self, *, service: Any, config: PluginConfig, logger: Any) -> None:
         self.service = service
@@ -110,6 +152,8 @@ class EventHandler:
         ).strip()
         rest = command_rest(text)
         if rest is None:
+            rest = quoted_detail_rest(text, quoted_message_ids(event))
+        if rest is None:
             return
         await self._handle_command(
             event,
@@ -142,8 +186,9 @@ class EventHandler:
     ) -> None:
         if not rest:
             rest = "状态"
-        command, _, _argument = rest.partition(" ")
+        command, _, argument = rest.partition(" ")
         command = command.strip()
+        argument = argument.strip()
         self.logger.info("收到本人私聊命令：%s", command or "状态")
 
         if command == "状态":
@@ -193,6 +238,18 @@ class EventHandler:
                 )
             return
 
+        if command == "详情":
+            ok, error = await self.service.send_detail(
+                digest_id_hint=argument or None,
+                quoted_message_ids=quoted_message_ids(event),
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+            )
+            if not ok:
+                self.logger.warning("发送摘要详情失败：%s", (error or "unknown")[:200])
+            return
+
         await self._reply(
             platform_id=platform_id,
             self_id=self_id,
@@ -202,6 +259,7 @@ class EventHandler:
                 "/工作秘书 状态\n"
                 "/工作秘书 绑定\n"
                 "/工作秘书 立即汇总\n"
-                "/工作秘书 测试推送"
+                "/工作秘书 测试推送\n"
+                "/工作秘书 详情 <编号>（或引用摘要消息后发“详情 编号”）"
             ),
         )

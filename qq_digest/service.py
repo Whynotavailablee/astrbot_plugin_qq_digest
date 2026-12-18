@@ -12,8 +12,14 @@ from .db import Database
 from .digest import DigestGenerator, LLMTransportError
 from .normalize import normalize_group_upload, normalize_message
 from .onebot import ClientNotReady
-from .render import render_digest, split_output_parts
-from .sources import build_sources
+from .originals import build_original_documents
+from .render import (
+    render_detail,
+    render_digest,
+    render_original_document,
+    split_output_parts,
+)
+from .sources import build_sources, sources_by_id
 from .timeutil import (
     format_localtime,
     latest_occurrence,
@@ -32,6 +38,7 @@ class QQDigestService:
         messenger: Any,
         reader: Any,
         logger: Any,
+        originals: Any | None = None,
         clock: Any | None = None,
     ) -> None:
         self.context = context
@@ -41,6 +48,7 @@ class QQDigestService:
         self.messenger = messenger
         self.reader = reader
         self.logger = logger
+        self.originals = originals
         self._clock = clock or time.time
         self._stop = asyncio.Event()
         self._wake = asyncio.Event()
@@ -63,6 +71,13 @@ class QQDigestService:
             and not self._worker_task.done()
             and self._poll_task is not None
             and not self._poll_task.done(),
+        )
+
+    @property
+    def originals_ready(self) -> bool:
+        return bool(
+            self.config.originals_enabled
+            and self.originals is not None
         )
 
     async def start(self) -> None:
@@ -187,6 +202,168 @@ class QQDigestService:
         self.db.set_binding(str(platform_id), str(self_id), str(target_qq), str(umo), now)
         return True
 
+    def _save_originals(
+        self,
+        *,
+        digest_id: int,
+        items: list[dict[str, Any]],
+        sources: list[Any],
+        now: int,
+    ) -> tuple[bool, str | None]:
+        if not self.config.originals_enabled:
+            return True, None
+        if self.originals is None:
+            return False, "原文库未初始化"
+        try:
+            docs = build_original_documents(
+                digest_id=digest_id,
+                digest_items=items,
+                source_map=sources_by_id(sources),
+                config=self.config,
+                now=now,
+            )
+            self.originals.save_documents(docs)
+            if docs:
+                self.logger.info("原文已保存：digest=%s，条目=%d", digest_id, len(docs))
+            return True, None
+        except Exception as exc:  # 原文库故障不能静默降级
+            self.logger.exception("写入原文库失败")
+            return False, f"写入原文库失败: {type(exc).__name__}"
+
+    def _purge_items_if_no_originals(self, digest_id: int, now: int) -> None:
+        keep = False
+        if self.config.originals_enabled and self.originals is not None:
+            try:
+                keep = self.originals.count_for_digest(digest_id) > 0
+            except Exception:
+                keep = True
+        if not keep:
+            self.db.purge_digest_items(digest_id, now)
+
+    def _resolve_digest_id(
+        self,
+        digest_id_hint: str | None = None,
+        quoted_message_ids: list[str] | None = None,
+    ) -> int | None:
+        if digest_id_hint:
+            text = str(digest_id_hint).strip().lstrip("#")
+            if not text.isdigit():
+                return None
+            digest_id = int(text)
+            return digest_id if self.db.get_digest(digest_id) else None
+        candidates: list[int] = []
+        for message_id in quoted_message_ids or []:
+            try:
+                candidates.extend(self.db.get_digest_ids_by_message_id(str(message_id)))
+            except Exception:
+                continue
+        if candidates:
+            return max(candidates)
+        last = self.db.last_sent_digest()
+        return int(last["id"]) if last else None
+
+    async def _send_text_chunks(
+        self,
+        *,
+        text: str,
+        platform_id: str,
+        self_id: str,
+        target_qq: str,
+    ) -> tuple[bool, str | None]:
+        parts = split_output_parts(text, self.config.max_part_chars)
+        for part in parts:
+            ok, _, error = await self.send_private_reply(
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+                text=part,
+            )
+            if not ok:
+                return False, error or "私聊发送失败"
+            await asyncio.sleep(0.2)
+        return True, None
+
+    async def send_detail(
+        self,
+        *,
+        digest_id_hint: str | None,
+        quoted_message_ids: list[str] | None,
+        platform_id: str,
+        self_id: str,
+        target_qq: str,
+    ) -> tuple[bool, str | None]:
+        """详情命令：先发详细摘要，再把保存的原文逐条作为普通消息发送。"""
+        digest_id = self._resolve_digest_id(digest_id_hint, quoted_message_ids)
+        if digest_id is None:
+            return await self._send_text_chunks(
+                text="未找到对应摘要。请使用 /工作秘书 详情 <编号>，或引用摘要消息后发送“详情 编号”。",
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+            )
+        digest = self.db.get_digest(digest_id)
+        if digest is None:
+            return False, "摘要不存在"
+        items = self.db.get_digest_items(digest_id)
+        if not items:
+            return await self._send_text_chunks(
+                text=(
+                    f"【摘要详情】#{digest_id}\n"
+                    "该摘要的条目已超过保留期、已清理，或未保存可查看的条目。"
+                ),
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+            )
+        detail_text = render_detail(
+            digest_id,
+            int(digest["window_start"]),
+            int(digest["window_end"]),
+            items,
+            self.config.timezone,
+        )
+        ok, error = await self._send_text_chunks(
+            text=detail_text,
+            platform_id=platform_id,
+            self_id=self_id,
+            target_qq=target_qq,
+        )
+        if not ok:
+            return False, error
+
+        docs: list[dict[str, Any]] = []
+        if self.originals_ready and self.originals is not None:
+            try:
+                docs = self.originals.list_for_digest(digest_id)
+            except Exception as exc:
+                self.logger.exception("读取原文库失败")
+                await self._send_text_chunks(
+                    text="详细摘要已发送，但读取原文库失败，请查看 AstrBot 日志。",
+                    platform_id=platform_id,
+                    self_id=self_id,
+                    target_qq=target_qq,
+                )
+                return False, f"读取原文库失败: {type(exc).__name__}"
+        if not docs:
+            await self._send_text_chunks(
+                text="该摘要没有保存可发送的原文（可能未启用对应保存类别、原文已过期或该条为普通闲聊）。",
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+            )
+            return True, None
+        for doc in docs:
+            text = render_original_document(doc, self.config.timezone)
+            ok, error = await self._send_text_chunks(
+                text=text,
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+            )
+            if not ok:
+                return False, error
+        return True, None
+
     # --------------------------------------------------------------- status
     async def send_private_reply(
         self,
@@ -260,6 +437,12 @@ class QQDigestService:
             f"下次计划：{format_localtime(next_plan, self.config.timezone, '%Y-%m-%d %H:%M') if next_plan else '无'}",
             f"上次成功摘要游标：{format_localtime(cursor, self.config.timezone, '%Y-%m-%d %H:%M:%S') if cursor else '未初始化'}",
             f"待发送摘要：{pending} 条",
+            f"数据目录：{self.config.storage_dir or '默认插件数据目录'}",
+            (
+                f"原文库：启用，已存 {self.originals.total_count()} 条，保留 {self.config.original_retention_days} 天"
+                if self.originals_ready and self.originals is not None
+                else "原文库：未启用"
+            ),
         ]
         if binding:
             lines.append(
@@ -395,11 +578,12 @@ class QQDigestService:
                 self.logger.exception("生成摘要时出现异常")
                 return
 
+            item_dicts = [asdict(item) for item in result.items]
             digest_id = self.db.create_pending_digest(
                 window_start=window_start,
                 window_end=window_end,
                 overview=result.overview,
-                items=[asdict(item) for item in result.items],
+                items=item_dicts,
                 rendered_text=result.text,
                 parts=result.parts,
                 provider_id=self.config.provider_id,
@@ -408,6 +592,16 @@ class QQDigestService:
                 mandatory_count=result.mandatory_count,
                 now=now,
             )
+            saved, save_error = self._save_originals(
+                digest_id=digest_id,
+                items=item_dicts,
+                sources=sources,
+                now=now,
+            )
+            if not saved:
+                self.db.fail_digest(digest_id, save_error or "原文库写入失败", now)
+                self._record_failure(now, save_error or "原文库写入失败")
+                return
             self.logger.info(
                 "摘要已生成：digest=%s，来源=%d，强制项=%d，分段=%d",
                 digest_id,
@@ -442,9 +636,17 @@ class QQDigestService:
                 )
                 return False
             self.db.mark_part_sent(int(part["id"]), self._now(), receipt)
+            message_id = ""
+            if isinstance(receipt, dict):
+                message_id = str(receipt.get("message_id") or receipt.get("messageId") or "")
+            elif receipt is not None:
+                message_id = str(receipt)
+            if message_id:
+                self.db.set_part_message_id(int(part["id"]), message_id)
             await asyncio.sleep(0.3)
         finish_now = self._now()
         self.db.finish_digest(digest_id, int(pending["window_end"]), finish_now)
+        self._purge_items_if_no_originals(digest_id, finish_now)
         self._record_success(finish_now)
         self.logger.info(
             "摘要已发送 digest=%s 窗口[%s,%s] 分段=%d",
@@ -586,18 +788,36 @@ class QQDigestService:
         cursor = self.db.get_cursor()
         if cursor is None:
             return
-        cutoff = now - max(1, self.config.retention_days) * 86400
-        deleted = self.db.cleanup(cursor, cutoff)
+        deleted = self._cleanup_storage(now, cursor)
         self.db.set_state("last_cleanup_at", str(now))
         if any(deleted.values()):
             self.logger.info("保留期清理完成：%s", deleted)
+
+    def _cleanup_storage(self, now: int, cursor: int) -> dict[str, int]:
+        cutoff = now - max(1, self.config.retention_days) * 86400
+        digest_cutoff = (
+            now - max(1, self.config.original_retention_days) * 86400
+            if self.config.originals_enabled
+            else cutoff
+        )
+        deleted = self.db.cleanup(cursor, cutoff, digest_cutoff=digest_cutoff)
+        if self.originals is not None and self.config.originals_enabled:
+            try:
+                deleted["originals"] = self.originals.delete_expired(
+                    now,
+                    protected_digest_ids=self.db.get_unsent_digest_ids(),
+                )
+            except Exception as exc:
+                self.logger.exception("清理原文库失败")
+                deleted["originals_error"] = 1
+                self.db.set_state("last_error", f"清理原文库失败: {type(exc).__name__}")
+        return deleted
 
     async def cleanup_now(self) -> dict[str, int]:
         now = self._now()
         cursor = self.db.get_cursor()
         if cursor is None:
             return {}
-        cutoff = now - max(1, self.config.retention_days) * 86400
-        deleted = self.db.cleanup(cursor, cutoff)
+        deleted = self._cleanup_storage(now, cursor)
         self.db.set_state("last_cleanup_at", str(now))
         return deleted

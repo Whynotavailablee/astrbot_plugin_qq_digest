@@ -13,7 +13,7 @@ from typing import Any, Iterable, Iterator
 from .normalize import FileUpload, NormalizedMessage
 from .timeutil import normalize_timestamp
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 
 def _json(value: Any) -> str:
@@ -213,8 +213,24 @@ class Database:
                     parts_count INTEGER NOT NULL DEFAULT 0,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL,
-                    sent_at INTEGER
+                    sent_at INTEGER,
+                    items_purged_at INTEGER
                 );
+                CREATE TABLE IF NOT EXISTS digest_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    digest_id INTEGER NOT NULL,
+                    item_index INTEGER NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'other',
+                    priority INTEGER NOT NULL DEFAULT 4,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    source_ids_json TEXT NOT NULL DEFAULT '[]',
+                    source_key TEXT NOT NULL DEFAULT '',
+                    source_type TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    UNIQUE (digest_id, item_index),
+                    FOREIGN KEY (digest_id) REFERENCES digests(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_digest_items_digest ON digest_items(digest_id, item_index);
                 CREATE TABLE IF NOT EXISTS digest_parts (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     digest_id INTEGER NOT NULL,
@@ -223,17 +239,76 @@ class Database:
                     sent INTEGER NOT NULL DEFAULT 0,
                     sent_at INTEGER,
                     receipt_json TEXT,
+                    message_id TEXT,
                     UNIQUE (digest_id, part_index),
                     FOREIGN KEY (digest_id) REFERENCES digests(id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_digest_parts_digest ON digest_parts(digest_id, part_index);
                 """
             )
+            self._migrate_columns()
+            self._migrate_legacy_digest_items()
             self.conn.execute(
-                "INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', ?)",
+                "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (SCHEMA_VERSION,),
             )
             self.conn.commit()
+
+    def _columns(self, table: str) -> set[str]:
+        return {
+            str(row["name"])
+            for row in self.conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+
+    def _migrate_columns(self) -> None:
+        """兼容 0.1.x 数据库：只做加列，不破坏旧数据。"""
+        if "items_purged_at" not in self._columns("digests"):
+            self.conn.execute("ALTER TABLE digests ADD COLUMN items_purged_at INTEGER")
+        if "message_id" not in self._columns("digest_parts"):
+            self.conn.execute("ALTER TABLE digest_parts ADD COLUMN message_id TEXT")
+
+    def _migrate_legacy_digest_items(self) -> None:
+        """把旧版 digests.items_json 复制到 digest_items；旧数据无原文快照。"""
+        rows = self.conn.execute(
+            "SELECT id, items_json, created_at FROM digests "
+            "WHERE items_json IS NOT NULL AND items_json <> '' AND items_json <> '[]'",
+        ).fetchall()
+        for row in rows:
+            existing = self.conn.execute(
+                "SELECT 1 FROM digest_items WHERE digest_id = ? LIMIT 1",
+                (int(row["id"]),),
+            ).fetchone()
+            if existing:
+                continue
+            try:
+                items = json.loads(row["items_json"] or "[]")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(items, list):
+                continue
+            for index, item in enumerate(items):
+                if not isinstance(item, dict):
+                    continue
+                payload = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+                source_ids = item.get("source_ids") if isinstance(item.get("source_ids"), list) else []
+                self.conn.execute(
+                    """
+                    INSERT OR IGNORE INTO digest_items(
+                        digest_id, item_index, kind, priority, payload_json,
+                        source_ids_json, source_key, source_type, created_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, '', 'legacy', ?)
+                    """,
+                    (
+                        int(row["id"]),
+                        index,
+                        str(item.get("kind") or "other"),
+                        int(item.get("priority") or 4),
+                        payload,
+                        json.dumps(source_ids, ensure_ascii=False),
+                        int(row["created_at"] or 0),
+                    ),
+                )
 
     # ------------------------------------------------------------------ state
     def get_state(self, key: str, default: str | None = None) -> str | None:
@@ -823,12 +898,92 @@ class Database:
                 ),
             )
             digest_id = int(cur.lastrowid)
+            for index, item in enumerate(items):
+                payload = _json(item)
+                source_ids = item.get("source_ids") if isinstance(item, dict) else []
+                if not isinstance(source_ids, list):
+                    source_ids = []
+                self.conn.execute(
+                    """
+                    INSERT INTO digest_items(
+                        digest_id, item_index, kind, priority, payload_json,
+                        source_ids_json, source_key, source_type, created_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        digest_id,
+                        index,
+                        str(item.get("kind") or "other") if isinstance(item, dict) else "other",
+                        int(item.get("priority") or 4) if isinstance(item, dict) else 4,
+                        payload,
+                        _json(source_ids),
+                        str(item.get("source_key") or "") if isinstance(item, dict) else "",
+                        str(item.get("source_type") or "") if isinstance(item, dict) else "",
+                        now,
+                    ),
+                )
             for index, part in enumerate(parts):
                 self.conn.execute(
                     "INSERT INTO digest_parts(digest_id, part_index, text) VALUES(?, ?, ?)",
                     (digest_id, index, part),
                 )
             return digest_id
+
+    def get_digest_items(self, digest_id: int) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM digest_items WHERE digest_id = ? ORDER BY item_index",
+            (int(digest_id),),
+        ).fetchall()
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                payload = json.loads(row["payload_json"] or "{}")
+            except (TypeError, ValueError):
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            payload.setdefault("kind", row["kind"])
+            payload.setdefault("priority", row["priority"])
+            items.append(payload)
+        if items:
+            return items
+        # 兼容尚未迁移或旧版构造的摘要行。
+        digest = self.get_digest(digest_id)
+        if not digest:
+            return []
+        try:
+            legacy = json.loads(digest.get("items_json") or "[]")
+        except (TypeError, ValueError):
+            return []
+        return [item for item in legacy if isinstance(item, dict)] if isinstance(legacy, list) else []
+
+    def purge_digest_items(self, digest_id: int, now: int) -> int:
+        """摘要发送完成后清除原文/条目，只保留摘要排版与正文引用信息。"""
+        with self._tx():
+            cur = self.conn.execute(
+                "DELETE FROM digest_items WHERE digest_id = ?",
+                (int(digest_id),),
+            )
+            self.conn.execute(
+                "UPDATE digests SET items_json = '[]', items_purged_at = ?, updated_at = ? "
+                "WHERE id = ?",
+                (int(now), int(now), int(digest_id)),
+            )
+            return cur.rowcount or 0
+
+    def set_part_message_id(self, part_id: int, message_id: str) -> None:
+        with self._tx():
+            self.conn.execute(
+                "UPDATE digest_parts SET message_id = ? WHERE id = ?",
+                (str(message_id) if message_id else None, int(part_id)),
+            )
+
+    def get_digest_ids_by_message_id(self, message_id: str) -> list[int]:
+        rows = self.conn.execute(
+            "SELECT DISTINCT digest_id FROM digest_parts WHERE message_id = ? ORDER BY digest_id",
+            (str(message_id),),
+        ).fetchall()
+        return [int(row["digest_id"]) for row in rows]
 
     def get_pending_digest(self) -> dict[str, Any] | None:
         row = self.conn.execute(
@@ -884,6 +1039,20 @@ class Database:
                 (str(error)[:1000], int(now), int(digest_id)),
             )
 
+    def fail_digest(self, digest_id: int, error: str, now: int) -> None:
+        """生成/写原文阶段失败，不进入发送队列，留给下一次重试。"""
+        with self._tx():
+            self.conn.execute(
+                "UPDATE digests SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
+                (str(error)[:1000], int(now), int(digest_id)),
+            )
+
+    def get_unsent_digest_ids(self) -> list[int]:
+        rows = self.conn.execute(
+            "SELECT id FROM digests WHERE status IN ('pending', 'failed') ORDER BY id",
+        ).fetchall()
+        return [int(row["id"]) for row in rows]
+
     def count_pending_digests(self) -> int:
         row = self.conn.execute(
             "SELECT COUNT(*) AS c FROM digests WHERE status = 'pending'",
@@ -893,6 +1062,12 @@ class Database:
     def last_digest(self) -> dict[str, Any] | None:
         row = self.conn.execute(
             "SELECT * FROM digests ORDER BY id DESC LIMIT 1",
+        ).fetchone()
+        return dict(row) if row else None
+
+    def last_sent_digest(self) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT * FROM digests WHERE status = 'sent' ORDER BY id DESC LIMIT 1",
         ).fetchone()
         return dict(row) if row else None
 
@@ -1021,9 +1196,19 @@ class Database:
         return int(value) if value else None
 
     # ------------------------------------------------------------ retention
-    def cleanup(self, cursor: int, cutoff: int) -> dict[str, int]:
-        """删除已成功摘要且超过保留期的数据；不删除尚未摘要/未发送的内容。"""
+    def cleanup(
+        self,
+        cursor: int,
+        cutoff: int,
+        digest_cutoff: int | None = None,
+    ) -> dict[str, int]:
+        """删除已成功摘要且超过保留期的数据；不删除尚未摘要/未发送的内容。
+
+        digest_cutoff 默认与 cleanup cutoff 一致；调用方可传入原文保留期，
+        让已发送摘要的排版/消息引用保留更久，以支持“详情”。
+        """
         cursor, cutoff = int(cursor), int(cutoff)
+        digest_cutoff = int(digest_cutoff if digest_cutoff is not None else cutoff)
         deleted: dict[str, int] = {}
         with self._tx():
             cur = self.conn.execute(
@@ -1039,12 +1224,12 @@ class Database:
             cur = self.conn.execute(
                 "DELETE FROM digest_parts WHERE digest_id IN ("
                 "SELECT id FROM digests WHERE status = 'sent' AND sent_at IS NOT NULL AND sent_at < ?)",
-                (cutoff,),
+                (digest_cutoff,),
             )
             deleted["digest_parts"] = cur.rowcount or 0
             cur = self.conn.execute(
                 "DELETE FROM digests WHERE status = 'sent' AND sent_at IS NOT NULL AND sent_at < ?",
-                (cutoff,),
+                (digest_cutoff,),
             )
             deleted["digests"] = cur.rowcount or 0
         return deleted
