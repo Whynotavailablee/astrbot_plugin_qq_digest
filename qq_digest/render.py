@@ -291,7 +291,7 @@ def render_digest(
         lines.append("｜".join(parts))
 
     if items:
-        lines.append("详情：/工作秘书 详情 编号，或引用摘要消息发送“详情 编号”。")
+        lines.append("详情：/工作秘书 详情 <条目编号>（引用摘要消息后可直接发“详情 <条目编号>”）。")
     return "\n".join(lines).strip()
 
 
@@ -301,13 +301,22 @@ def render_detail(
     window_end: int,
     items: list[Any],
     tz: Any,
+    *,
+    total_items: int | None = None,
+    selected_number: int | None = None,
 ) -> str:
     """详情命令第一段：详细摘要（不依赖模型）。"""
+    header = f"【摘要详情】#{int(digest_id)}"
+    if selected_number is not None:
+        header += f" · 第 {int(selected_number)} 条"
+        if total_items:
+            header += f"（共 {int(total_items)} 条）"
     lines = [
-        f"【摘要详情】#{int(digest_id)}",
+        header,
         f"时段：{format_localtime(window_start, tz)} ~ {format_localtime(window_end, tz)}",
     ]
-    for index, item in enumerate(items, start=1):
+    for offset, item in enumerate(items):
+        index = int(selected_number) if selected_number is not None else offset + 1
         marker = _section_label(item)
         group = str(_item_value(item, "group") or "").strip()
         time_text = _compact_time(item)

@@ -177,7 +177,7 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         )
         await handler.handle(event)
         self.assertTrue(event.stopped)
-        self.assertEqual(service.details[0]["digest_id_hint"], "2")
+        self.assertEqual(service.details[0]["item_hint"], "2")
         self.assertEqual(service.details[0]["quoted_message_ids"], [])
         self.assertEqual(service.details[0]["target_qq"], "10001")
 
@@ -191,7 +191,7 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         )
         await handler.handle(event2)
         self.assertTrue(event2.stopped)
-        self.assertIsNone(service.details[1]["digest_id_hint"])
+        self.assertIsNone(service.details[1]["item_hint"])
         self.assertEqual(service.details[1]["quoted_message_ids"], ["45678"])
 
     async def test_private_natural_language_without_slash_is_not_hijacked(self) -> None:

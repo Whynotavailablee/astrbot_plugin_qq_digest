@@ -242,15 +242,8 @@ class QQDigestService:
 
     def _resolve_digest_id(
         self,
-        digest_id_hint: str | None = None,
         quoted_message_ids: list[str] | None = None,
     ) -> int | None:
-        if digest_id_hint:
-            text = str(digest_id_hint).strip().lstrip("#")
-            if not text.isdigit():
-                return None
-            digest_id = int(text)
-            return digest_id if self.db.get_digest(digest_id) else None
         candidates: list[int] = []
         for message_id in quoted_message_ids or []:
             try:
@@ -261,6 +254,19 @@ class QQDigestService:
             return max(candidates)
         last = self.db.last_sent_digest()
         return int(last["id"]) if last else None
+
+    @staticmethod
+    def _parse_item_number(item_hint: str | None) -> tuple[bool, int | None]:
+        """将“详情 N”的 N 解析为摘要条目编号（从 1 开始）。"""
+        if item_hint is None or not str(item_hint).strip():
+            return True, None
+        text = str(item_hint).strip().lstrip("#")
+        if not text.isdigit():
+            return False, None
+        number = int(text)
+        if number < 1:
+            return False, None
+        return True, number
 
     async def _send_text_chunks(
         self,
@@ -286,17 +292,25 @@ class QQDigestService:
     async def send_detail(
         self,
         *,
-        digest_id_hint: str | None,
+        item_hint: str | None,
         quoted_message_ids: list[str] | None,
         platform_id: str,
         self_id: str,
         target_qq: str,
     ) -> tuple[bool, str | None]:
-        """详情命令：先发详细摘要，再把保存的原文逐条作为普通消息发送。"""
-        digest_id = self._resolve_digest_id(digest_id_hint, quoted_message_ids)
+        """详情命令：发送整份摘要，或仅发送第 N 条及其关联的原文。"""
+        valid, item_number = self._parse_item_number(item_hint)
+        if not valid:
+            return await self._send_text_chunks(
+                text="详情编号必须是正整数，例如 /工作秘书 详情 1。",
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+            )
+        digest_id = self._resolve_digest_id(quoted_message_ids)
         if digest_id is None:
             return await self._send_text_chunks(
-                text="未找到对应摘要。请使用 /工作秘书 详情 <编号>，或引用摘要消息后发送“详情 编号”。",
+                text="未找到对应摘要。请使用 /工作秘书 详情 <条目编号>，或引用摘要消息后发送“详情 <条目编号>”。",
                 platform_id=platform_id,
                 self_id=self_id,
                 target_qq=target_qq,
@@ -315,12 +329,35 @@ class QQDigestService:
                 self_id=self_id,
                 target_qq=target_qq,
             )
+        selected_items = items
+        selected_source_ids: set[str] | None = None
+        if item_number is not None:
+            if item_number > len(items):
+                return await self._send_text_chunks(
+                    text=(
+                        f"【摘要详情】#{digest_id}\n"
+                        f"本次摘要共 {len(items)} 条，没有第 {item_number} 条。"
+                        f"请使用 /工作秘书 详情 <1-{len(items)}> 查看。"
+                    ),
+                    platform_id=platform_id,
+                    self_id=self_id,
+                    target_qq=target_qq,
+                )
+            selected_items = [items[item_number - 1]]
+            raw_source_ids = selected_items[0].get("source_ids")
+            selected_source_ids = (
+                {str(value) for value in raw_source_ids if str(value)}
+                if isinstance(raw_source_ids, list)
+                else set()
+            )
         detail_text = render_detail(
             digest_id,
             int(digest["window_start"]),
             int(digest["window_end"]),
-            items,
+            selected_items,
             self.config.timezone,
+            total_items=len(items),
+            selected_number=item_number,
         )
         ok, error = await self._send_text_chunks(
             text=detail_text,
@@ -344,9 +381,19 @@ class QQDigestService:
                     target_qq=target_qq,
                 )
                 return False, f"读取原文库失败: {type(exc).__name__}"
+        if selected_source_ids is not None:
+            docs = [
+                doc
+                for doc in docs
+                if str(doc.get("source_id") or "") in selected_source_ids
+            ]
         if not docs:
             await self._send_text_chunks(
-                text="该摘要没有保存可发送的原文（可能未启用对应保存类别、原文已过期或该条为普通闲聊）。",
+                text=(
+                    "该条摘要没有保存可发送的原文（可能未启用对应保存类别、原文已过期或该条为普通闲聊）。"
+                    if item_number is not None
+                    else "该摘要没有保存可发送的原文（可能未启用对应保存类别、原文已过期或该条为普通闲聊）。"
+                ),
                 platform_id=platform_id,
                 self_id=self_id,
                 target_qq=target_qq,

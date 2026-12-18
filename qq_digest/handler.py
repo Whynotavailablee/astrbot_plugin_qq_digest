@@ -240,7 +240,7 @@ class EventHandler:
 
         if command == "详情":
             ok, error = await self.service.send_detail(
-                digest_id_hint=argument or None,
+                item_hint=argument or None,
                 quoted_message_ids=quoted_message_ids(event),
                 platform_id=platform_id,
                 self_id=self_id,
@@ -260,6 +260,6 @@ class EventHandler:
                 "/工作秘书 绑定\n"
                 "/工作秘书 立即汇总\n"
                 "/工作秘书 测试推送\n"
-                "/工作秘书 详情 <编号>（或引用摘要消息后发“详情 编号”）"
+                "/工作秘书 详情 <条目编号>（或引用摘要消息后发“详情 条目编号”）"
             ),
         )

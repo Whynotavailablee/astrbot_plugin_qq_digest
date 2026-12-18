@@ -98,6 +98,31 @@ def make_config(**overrides):
     return load_config(data)
 
 
+def detail_item(
+    title: str,
+    source_ids: list[str],
+    *,
+    kind: str = "at_all",
+    summary: str = "",
+) -> dict:
+    priority = {"at_all": 0, "notice": 1, "file": 2, "important": 3, "other": 4}.get(kind, 4)
+    return {
+        "kind": kind,
+        "title": title,
+        "summary": summary,
+        "source_ids": list(source_ids),
+        "start_time": "12-18 10:00",
+        "end_time": "12-18 10:30",
+        "location": "",
+        "group": "测试群",
+        "priority": priority,
+        "time": "01-01 08:01",
+        "event_time": 100,
+        "owner": "",
+        "deadline": "",
+    }
+
+
 class OriginalTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -211,6 +236,257 @@ class DigestDetailTests(unittest.IsolatedAsyncioTestCase):
         self.db.close()
         self.store.close()
         self.tmp.cleanup()
+
+    def create_digest(
+        self,
+        items: list[dict],
+        *,
+        sent: bool = True,
+        message_id: str | None = None,
+    ) -> int:
+        digest_id = self.db.create_pending_digest(
+            window_start=0,
+            window_end=1000,
+            overview="",
+            items=items,
+            rendered_text="摘要",
+            parts=["part"],
+            provider_id="deepseek/deepseek-flash",
+            prompt_version="v",
+            source_count=len(items),
+            mandatory_count=sum(
+                1 for item in items if item.get("priority") in (0, 1, 2)
+            ),
+            now=self.noon,
+        )
+        if message_id is not None:
+            parts = self.db.get_digest_parts(digest_id)
+            self.db.set_part_message_id(int(parts[0]["id"]), message_id)
+        if sent:
+            self.db.mark_digest_sent(digest_id, self.noon)
+        return digest_id
+
+    def save_originals(
+        self,
+        digest_id: int,
+        items: list[dict],
+        sources: list[SourceItem],
+    ) -> None:
+        docs = build_original_documents(
+            digest_id=digest_id,
+            digest_items=items,
+            source_map={source.source_id: source for source in sources},
+            config=self.config,
+            now=self.noon,
+        )
+        self.store.save_documents(docs)
+
+    def make_service(self, messenger: RecordingMessenger) -> QQDigestService:
+        return QQDigestService(
+            context=FakeContext(),
+            config=self.config,
+            db=self.db,
+            llm=FakeLLM(lambda prompt, system: echo_ids_json(prompt, system)),
+            messenger=messenger,
+            reader=_Reader(),
+            logger=_Logger(),
+            originals=self.store,
+            clock=lambda: self.noon,
+        )
+
+    async def test_detail_number_selects_single_item_and_its_originals(self) -> None:
+        old_items = [detail_item("旧摘要", ["M1"], kind="at_all", summary="旧内容")]
+        old_id = self.create_digest(old_items, message_id="old-message")
+        self.save_originals(
+            old_id,
+            old_items,
+            [make_source("M1", priority_base=0, mandatory=True, at_all=True, text="旧原文")],
+        )
+
+        items = [
+            detail_item("重要一", ["M2"], kind="at_all", summary="第一摘要"),
+            detail_item("重要二", ["M3"], kind="important", summary="第二摘要"),
+        ]
+        sources = [
+            make_source("M2", priority_base=0, mandatory=True, at_all=True, text="第一原文"),
+            make_source("M3", priority_base=3, text="第二原文"),
+        ]
+        new_id = self.create_digest(items, message_id="new-message")
+        self.save_originals(new_id, items, sources)
+
+        messenger = RecordingMessenger()
+        ok, error = await self.make_service(messenger).send_detail(
+            item_hint="2",
+            quoted_message_ids=[],
+            platform_id="p1",
+            self_id="90000",
+            target_qq="10001",
+        )
+        self.assertTrue(ok, error)
+        self.assertEqual(len(messenger.replies), 2)
+        detail = messenger.replies[0]["text"]
+        self.assertTrue(detail.startswith(f"【摘要详情】#{new_id} · 第 2 条"))
+        self.assertIn("共 2 条", detail)
+        self.assertIn("重要二", detail)
+        self.assertIn("第二摘要", detail)
+        self.assertNotIn("重要一", detail)
+        self.assertNotIn("旧摘要", detail)
+        original = messenger.replies[1]["text"]
+        self.assertIn(f"【原文｜摘要 #{new_id}｜M3】", original)
+        self.assertIn("第二原文", original)
+        self.assertNotIn("第一原文", original)
+        self.assertNotIn("旧原文", original)
+
+    async def test_quoted_digest_takes_priority_over_latest_and_number_is_item(self) -> None:
+        old_items = [
+            detail_item("旧摘要一", ["M1"], kind="at_all", summary="旧内容"),
+            detail_item("旧摘要二", ["M2"], kind="important", summary="旧内容二"),
+        ]
+        old_sources = [
+            make_source("M1", priority_base=0, mandatory=True, at_all=True, text="旧原文一"),
+            make_source("M2", priority_base=3, text="旧原文二"),
+        ]
+        old_id = self.create_digest(old_items, message_id="old-message")
+        self.save_originals(old_id, old_items, old_sources)
+        items = [
+            detail_item("新摘要一", ["M3"], kind="at_all", summary="新内容"),
+            detail_item("新摘要二", ["M4"], kind="important", summary="新内容二"),
+        ]
+        sources = [
+            make_source("M3", priority_base=0, mandatory=True, at_all=True, text="新原文一"),
+            make_source("M4", priority_base=3, text="新原文二"),
+        ]
+        new_id = self.create_digest(items, message_id="new-message")
+        self.save_originals(new_id, items, sources)
+
+        messenger = RecordingMessenger()
+        service = self.make_service(messenger)
+        ok, error = await service.send_detail(
+            item_hint="1",
+            quoted_message_ids=["old-message"],
+            platform_id="p1",
+            self_id="90000",
+            target_qq="10001",
+        )
+        self.assertTrue(ok, error)
+        self.assertIn(f"【摘要详情】#{old_id} · 第 1 条", messenger.replies[0]["text"])
+        self.assertIn("旧摘要一", messenger.replies[0]["text"])
+        self.assertNotIn("新摘要一", messenger.replies[0]["text"])
+        self.assertIn("旧原文一", messenger.replies[1]["text"])
+        self.assertNotIn("旧原文二", messenger.replies[1]["text"])
+
+        messenger = RecordingMessenger()
+        ok, error = await self.make_service(messenger).send_detail(
+            item_hint="2",
+            quoted_message_ids=["new-message"],
+            platform_id="p1",
+            self_id="90000",
+            target_qq="10001",
+        )
+        self.assertTrue(ok, error)
+        self.assertIn(f"【摘要详情】#{new_id} · 第 2 条", messenger.replies[0]["text"])
+        self.assertIn("新摘要二", messenger.replies[0]["text"])
+        self.assertNotIn("新摘要一", messenger.replies[0]["text"])
+        self.assertIn("新原文二", messenger.replies[1]["text"])
+        self.assertNotIn("新原文一", messenger.replies[1]["text"])
+
+    async def test_detail_number_out_of_range_or_invalid_does_not_fallback(self) -> None:
+        items = [
+            detail_item("条目一", ["M1"], kind="at_all", summary="内容一"),
+            detail_item("条目二", ["M2"], kind="important", summary="内容二"),
+        ]
+        sources = [
+            make_source("M1", priority_base=0, mandatory=True, at_all=True, text="原文一"),
+            make_source("M2", priority_base=3, text="原文二"),
+        ]
+        digest_id = self.create_digest(items)
+        self.save_originals(digest_id, items, sources)
+
+        messenger = RecordingMessenger()
+        ok, error = await self.make_service(messenger).send_detail(
+            item_hint="3",
+            quoted_message_ids=[],
+            platform_id="p1",
+            self_id="90000",
+            target_qq="10001",
+        )
+        self.assertTrue(ok, error)
+        self.assertEqual(len(messenger.replies), 1)
+        self.assertIn(f"【摘要详情】#{digest_id}", messenger.replies[0]["text"])
+        self.assertIn("共 2 条", messenger.replies[0]["text"])
+        self.assertIn("没有第 3 条", messenger.replies[0]["text"])
+        self.assertNotIn("【原文", "\n".join(reply["text"] for reply in messenger.replies))
+
+        for bad in ("abc", "0", "-1", "1.5"):
+            messenger = RecordingMessenger()
+            ok, error = await self.make_service(messenger).send_detail(
+                item_hint=bad,
+                quoted_message_ids=[],
+                platform_id="p1",
+                self_id="90000",
+                target_qq="10001",
+            )
+            self.assertTrue(ok, error)
+            self.assertEqual(len(messenger.replies), 1)
+            self.assertIn("正整数", messenger.replies[0]["text"])
+
+    async def test_detail_without_number_returns_whole_digest(self) -> None:
+        items = [
+            detail_item("条目一", ["M1"], kind="at_all", summary="内容一"),
+            detail_item("条目二", ["M2"], kind="important", summary="内容二"),
+        ]
+        sources = [
+            make_source("M1", priority_base=0, mandatory=True, at_all=True, text="原文一"),
+            make_source("M2", priority_base=3, text="原文二"),
+        ]
+        digest_id = self.create_digest(items)
+        self.save_originals(digest_id, items, sources)
+
+        messenger = RecordingMessenger()
+        ok, error = await self.make_service(messenger).send_detail(
+            item_hint=None,
+            quoted_message_ids=[],
+            platform_id="p1",
+            self_id="90000",
+            target_qq="10001",
+        )
+        self.assertTrue(ok, error)
+        self.assertEqual(len(messenger.replies), 3)
+        detail = messenger.replies[0]["text"]
+        self.assertTrue(detail.startswith(f"【摘要详情】#{digest_id}\n"))
+        self.assertNotIn("第 1 条", detail)
+        self.assertIn("条目一", detail)
+        self.assertIn("条目二", detail)
+        self.assertIn("原文一", messenger.replies[1]["text"])
+        self.assertIn("原文二", messenger.replies[2]["text"])
+
+    async def test_detail_selected_item_without_originals_does_not_send_other_docs(self) -> None:
+        items = [
+            detail_item("有原文条目", ["M1"], kind="at_all", summary="内容一"),
+            detail_item("无原文条目", ["M2"], kind="other", summary="内容二"),
+        ]
+        sources = [
+            make_source("M1", priority_base=0, mandatory=True, at_all=True, text="原文一"),
+            make_source("M2", text="普通聊天原文"),
+        ]
+        digest_id = self.create_digest(items)
+        self.save_originals(digest_id, items, sources)
+
+        messenger = RecordingMessenger()
+        ok, error = await self.make_service(messenger).send_detail(
+            item_hint="2",
+            quoted_message_ids=[],
+            platform_id="p1",
+            self_id="90000",
+            target_qq="10001",
+        )
+        self.assertTrue(ok, error)
+        self.assertEqual(len(messenger.replies), 2)
+        self.assertIn("无原文条目", messenger.replies[0]["text"])
+        self.assertIn("该条摘要没有保存可发送的原文", messenger.replies[1]["text"])
+        combined = "\n".join(reply["text"] for reply in messenger.replies)
+        self.assertNotIn("【原文", combined)
+        self.assertNotIn("原文一", combined)
 
     async def test_large_summary_uses_compact_fields_and_detail_keeps_original(self) -> None:
         sources = [
@@ -339,7 +615,7 @@ class DigestDetailTests(unittest.IsolatedAsyncioTestCase):
             clock=lambda: self.noon,
         )
         ok, error = await service.send_detail(
-            digest_id_hint=None,
+            item_hint=None,
             quoted_message_ids=["777"],
             platform_id="p1",
             self_id="90000",
@@ -380,6 +656,7 @@ class DigestDetailTests(unittest.IsolatedAsyncioTestCase):
             mandatory_count=0,
             now=self.noon,
         )
+        self.db.mark_digest_sent(digest_id, self.noon)
         messenger = RecordingMessenger()
         service = QQDigestService(
             context=FakeContext(),
@@ -393,7 +670,7 @@ class DigestDetailTests(unittest.IsolatedAsyncioTestCase):
             clock=lambda: self.noon,
         )
         ok, error = await service.send_detail(
-            digest_id_hint=str(digest_id),
+            item_hint="1",
             quoted_message_ids=[],
             platform_id="p1",
             self_id="90000",
