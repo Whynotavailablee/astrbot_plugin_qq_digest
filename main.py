@@ -10,6 +10,7 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, StarTools
 
 from .qq_digest import PLUGIN_NAME
+from .qq_digest.admin import DigestAdmin
 from .qq_digest.config import load_config
 from .qq_digest.db import Database
 from .qq_digest.handler import EventHandler
@@ -26,6 +27,7 @@ from .qq_digest.storage import (
     remember_storage_dir,
     resolve_storage_dir,
 )
+from .qq_digest.web_api import register_web_api
 
 # 高于本机其他插件使用的处理器优先级，保证受监控群的事件先被本插件拦截。
 EVENT_PRIORITY = 1_000_000_000
@@ -114,11 +116,20 @@ class QQDigestPlugin(Star):
             logger=self.logger,
             originals=self.originals,
         )
+        self.admin = DigestAdmin(
+            db=self.db,
+            originals=self.originals,
+            config=self.cfg,
+            data_dir=self.data_dir,
+            storage_error=self.storage_error,
+        )
         self.handler = EventHandler(
             service=self.service,
             config=self.cfg,
             logger=self.logger,
+            admin=self.admin,
         )
+        self.web_api_registered = False
         self._closed = False
         self.logger.info(
             "QQ 摘要插件已初始化：数据目录=%s，群=%d，目标=%s，provider=%s，原文库=%s",
@@ -132,6 +143,16 @@ class QQDigestPlugin(Star):
             self.logger.warning("QQ 摘要配置提示：%s", warning)
 
     async def initialize(self) -> None:
+        try:
+            self.web_api_registered = register_web_api(
+                self.context,
+                self.admin,
+                self.logger,
+            )
+        except Exception as exc:
+            self.web_api_registered = False
+            self.logger.error("QQ 摘要数据管理页面注册失败：%s", type(exc).__name__)
+            self.logger.exception("QQ 摘要数据管理页面注册异常")
         try:
             await self.service.start()
         except Exception as exc:

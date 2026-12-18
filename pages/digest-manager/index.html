@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>QQ 摘要数据管理</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="page">
+      <header class="topbar">
+        <div>
+          <h1>QQ 摘要数据管理</h1>
+          <p class="subtitle">只读浏览与导出。插件不提供导入、还原、编辑或删除功能。</p>
+          <p class="subtitle" id="storagePath"></p>
+        </div>
+        <div class="top-actions">
+          <button class="btn secondary" id="refreshBtn" type="button">刷新</button>
+          <button class="btn" id="exportDigestsBtn" type="button">导出摘要备份包</button>
+          <button class="btn" id="exportFullBtn" type="button">导出全量数据包</button>
+        </div>
+      </header>
+
+      <section class="overview" id="overview" aria-label="数据概览"></section>
+      <div class="notice hidden" id="globalNotice" role="alert"></div>
+      <div class="notice hidden" id="storageNotice" role="alert"></div>
+
+      <section class="filters card">
+        <div class="filter-field">
+          <label for="dateFrom">开始日期</label>
+          <input id="dateFrom" type="date" />
+        </div>
+        <div class="filter-field">
+          <label for="dateTo">结束日期</label>
+          <input id="dateTo" type="date" />
+        </div>
+        <div class="filter-field">
+          <label for="statusFilter">状态</label>
+          <select id="statusFilter">
+            <option value="">全部</option>
+            <option value="sent">已发送</option>
+            <option value="pending">待发送</option>
+            <option value="failed">失败</option>
+          </select>
+        </div>
+        <div class="filter-field grow">
+          <label for="keyword">关键词</label>
+          <input id="keyword" type="search" placeholder="搜索摘要标题、正文或条目" />
+        </div>
+        <div class="filter-actions">
+          <button class="btn" id="searchBtn" type="button">查找</button>
+          <button class="btn ghost" id="clearBtn" type="button">清空条件</button>
+        </div>
+      </section>
+
+      <main class="workspace">
+        <section class="digest-list card">
+          <div class="section-head">
+            <h2>摘要记录</h2>
+            <span id="listSummary" class="muted"></span>
+          </div>
+          <div id="digestList" class="list-body"></div>
+          <div class="pager">
+            <button class="btn ghost" id="prevPage" type="button">上一页</button>
+            <span id="pageInfo" class="muted"></span>
+            <button class="btn ghost" id="nextPage" type="button">下一页</button>
+          </div>
+        </section>
+
+        <section class="digest-detail card">
+          <div id="detailEmpty" class="empty">从左侧选择一条摘要查看内容。</div>
+          <div id="detailBody" class="hidden">
+            <div class="section-head detail-head">
+              <div>
+                <h2 id="detailTitle"></h2>
+                <div class="muted" id="detailMeta"></div>
+              </div>
+              <span id="detailStatus" class="badge"></span>
+            </div>
+            <p class="detail-overview" id="detailOverview"></p>
+            <details class="rendered-box">
+              <summary>查看当时的摘要排版文本</summary>
+              <pre id="renderedText"></pre>
+            </details>
+            <div id="detailNote" class="notice hidden"></div>
+            <div id="itemList" class="item-list"></div>
+            <div id="originalsPanel" class="originals-panel hidden">
+              <div class="section-head">
+                <h3 id="originalsTitle"></h3>
+                <button class="btn ghost small" id="closeOriginals" type="button">关闭原文</button>
+              </div>
+              <div id="originalsBody"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script src="./app.js"></script>
+  </body>
+</html>

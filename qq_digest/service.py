@@ -427,6 +427,23 @@ class QQDigestService:
             text=text,
         )
 
+    async def send_private_file(
+        self,
+        *,
+        platform_id: str,
+        self_id: str,
+        target_qq: str,
+        file_path: Any,
+        name: str,
+    ) -> tuple[bool, dict[str, Any] | None, str | None]:
+        return await self.messenger.upload_private_file(
+            platform_id=platform_id,
+            self_id=self_id,
+            target_qq=target_qq,
+            file_path=file_path,
+            name=name,
+        )
+
     async def test_push(
         self,
         *,

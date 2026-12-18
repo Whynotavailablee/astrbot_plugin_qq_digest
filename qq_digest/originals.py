@@ -235,6 +235,13 @@ class OriginalStore:
         ).fetchone()
         return int(row["c"] or 0)
 
+    def list_all(self) -> list[dict[str, Any]]:
+        """按入库顺序返回全部原文记录，供只读导出使用。"""
+        rows = self.conn.execute(
+            "SELECT * FROM original_docs ORDER BY digest_id, id",
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     def delete_expired(self, now: int, protected_digest_ids: list[int] | None = None) -> int:
         protected = [int(value) for value in (protected_digest_ids or [])]
         with self._tx():

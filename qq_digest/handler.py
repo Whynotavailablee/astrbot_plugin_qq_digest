@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
 from typing import Any
 
 from .config import PluginConfig
@@ -72,10 +74,18 @@ def quoted_message_ids(event: Any) -> list[str]:
 
 
 class EventHandler:
-    def __init__(self, *, service: Any, config: PluginConfig, logger: Any) -> None:
+    def __init__(
+        self,
+        *,
+        service: Any,
+        config: PluginConfig,
+        logger: Any,
+        admin: Any = None,
+    ) -> None:
         self.service = service
         self.config = config
         self.logger = logger
+        self.admin = admin
 
     async def handle(self, event: Any) -> None:
         """处理一个 aiocqhttp 事件；不会 yield，也不会向群发送任何内容。"""
@@ -250,6 +260,32 @@ class EventHandler:
                 self.logger.warning("发送摘要详情失败：%s", (error or "unknown")[:200])
             return
 
+        if command == "数据状态":
+            if self.admin is None:
+                text = "【数据状态】数据管理暂不可用，请查看 AstrBot 日志。"
+            else:
+                try:
+                    text = self.admin.status_text()
+                except Exception as exc:
+                    self.logger.error("读取数据状态失败：%s", type(exc).__name__)
+                    text = "【数据状态】读取失败，请查看 AstrBot 日志。"
+            await self._reply(
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+                text=text,
+            )
+            return
+
+        if command == "导出备份":
+            await self._handle_export_command(
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+                argument=argument,
+            )
+            return
+
         await self._reply(
             platform_id=platform_id,
             self_id=self_id,
@@ -260,6 +296,84 @@ class EventHandler:
                 "/工作秘书 绑定\n"
                 "/工作秘书 立即汇总\n"
                 "/工作秘书 测试推送\n"
-                "/工作秘书 详情 <条目编号>（或引用摘要消息后发“详情 条目编号”）"
+                "/工作秘书 详情 <条目编号>（或引用摘要消息后发“详情 条目编号”）\n"
+                "/工作秘书 数据状态\n"
+                "/工作秘书 导出备份（默认摘要包）\n"
+                "/工作秘书 导出备份 摘要\n"
+                "/工作秘书 导出备份 全量"
+            ),
+        )
+
+    async def _handle_export_command(
+        self,
+        *,
+        platform_id: str,
+        self_id: str,
+        target_qq: str,
+        argument: str,
+    ) -> None:
+        if self.admin is None:
+            await self._reply(
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+                text="【工作秘书】数据管理暂不可用，请查看 AstrBot 日志。",
+            )
+            return
+        scope_arg = (argument or "").strip().lower()
+        if scope_arg in ("", "摘要"):
+            scope = "digests"
+        elif scope_arg == "全量":
+            scope = "full"
+        else:
+            await self._reply(
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+                text="【工作秘书】用法：/工作秘书 导出备份 [摘要|全量]。默认导出摘要浏览备份包。",
+            )
+            return
+        try:
+            result = self.admin.export_archive(scope)
+        except Exception as exc:
+            self.logger.error("生成数据备份失败：%s", type(exc).__name__)
+            await self._reply(
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+                text="【工作秘书】生成备份失败，请查看 AstrBot 日志。",
+            )
+            return
+
+        filename = str(result["filename"])
+        data = bytes(result["data"])
+        with tempfile.TemporaryDirectory(prefix="qq_digest_export_") as tmp:
+            path = Path(tmp) / filename
+            path.write_bytes(data)
+            ok, _, error = await self.service.send_private_file(
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+                file_path=path,
+                name=filename,
+            )
+        if ok:
+            size_kb = max(1, (len(data) + 1023) // 1024)
+            await self._reply(
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+                text=f"【工作秘书】已通过私聊发送备份文件：{filename}（约 {size_kb} KB）。",
+            )
+            return
+        self.logger.warning("私聊发送备份文件失败：%s", (error or "unknown")[:200])
+        await self._reply(
+            platform_id=platform_id,
+            self_id=self_id,
+            target_qq=target_qq,
+            text=(
+                "【工作秘书】私聊文件发送失败："
+                f"{error or '平台不支持或未返回结果'}。"
+                "请登录 AstrBot WebUI，在本插件的数据管理页面下载备份。"
             ),
         )
