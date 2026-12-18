@@ -144,6 +144,36 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(service.test_pushes), 1)
         self.assertTrue(any("已开始汇总" in reply["text"] for reply in service.replies))
 
+    async def test_private_commands_work_after_astrbot_strips_wake_prefix(self) -> None:
+        """AstrBot 默认 wake_prefix 为 '/'，监听器收到消息时斜杠已被去掉。"""
+        handler, service = self.make_handler()
+        for command in ("状态", "绑定", "立即汇总", "测试推送"):
+            event = FakeEvent(
+                private=True,
+                sender_id="10001",
+                self_id="90000",
+                message_str=f"工作秘书 {command}",
+                platform_id="p1",
+            )
+            await handler.handle(event)
+            self.assertTrue(event.stopped, command)
+        self.assertEqual(len(service.replies), 3)
+        self.assertEqual(len(service.test_pushes), 1)
+        self.assertTrue(any("已开始汇总" in reply["text"] for reply in service.replies))
+
+    async def test_private_natural_language_without_slash_is_not_hijacked(self) -> None:
+        handler, service = self.make_handler()
+        event = FakeEvent(
+            private=True,
+            sender_id="10001",
+            self_id="90000",
+            message_str="工作秘书是什么意思",
+            platform_id="p1",
+        )
+        await handler.handle(event)
+        self.assertFalse(event.stopped)
+        self.assertEqual(service.replies, [])
+
     async def test_private_non_target_command_is_ignored(self) -> None:
         handler, service = self.make_handler()
         event = FakeEvent(

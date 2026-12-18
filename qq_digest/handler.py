@@ -7,6 +7,26 @@ from typing import Any
 from .config import PluginConfig
 
 COMMAND_PREFIX = "/工作秘书"
+COMMAND_NAME = "工作秘书"
+
+
+def command_rest(text: str) -> str | None:
+    """返回命令后的参数；不是工作秘书命令时返回 None。
+
+    AstrBot 的 WakingCheckStage 会先按 wake_prefix 去掉消息开头的 ``/``
+    （默认 ``wake_prefix = ["/"]``），因此插件监听器实际收到的是
+    ``工作秘书 立即汇总``。这里同时接受带斜杠和不带斜杠两种形式，
+    避免命令被漏判后转交给 LLM/Agent 去“回答”。
+    """
+    value = (text or "").strip()
+    if value.startswith(("/", "／")):
+        value = value[1:].lstrip()
+    if not value.startswith(COMMAND_NAME):
+        return None
+    rest = value[len(COMMAND_NAME) :]
+    if rest and not rest[0].isspace():
+        return None
+    return rest.strip()
 
 
 class EventHandler:
@@ -25,7 +45,7 @@ class EventHandler:
             try:
                 if event.is_private_chat():
                     text = str(getattr(event, "message_str", "") or "")
-                    if text.strip().startswith(COMMAND_PREFIX):
+                    if command_rest(text) is not None:
                         event.stop_event()
                 else:
                     group_id = str(event.get_group_id() or "")
@@ -88,14 +108,15 @@ class EventHandler:
             or getattr(event, "message_str", "")
             or "",
         ).strip()
-        if not text.startswith(COMMAND_PREFIX):
+        rest = command_rest(text)
+        if rest is None:
             return
         await self._handle_command(
             event,
             platform_id=platform_id,
             self_id=self_id,
             target_qq=target_qq,
-            text=text,
+            rest=rest,
         )
         event.stop_event()
 
@@ -117,13 +138,13 @@ class EventHandler:
         platform_id: str,
         self_id: str,
         target_qq: str,
-        text: str,
+        rest: str,
     ) -> None:
-        rest = text[len(COMMAND_PREFIX) :].strip()
         if not rest:
             rest = "状态"
         command, _, _argument = rest.partition(" ")
         command = command.strip()
+        self.logger.info("收到本人私聊命令：%s", command or "状态")
 
         if command == "状态":
             await self._reply(
