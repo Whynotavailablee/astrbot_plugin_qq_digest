@@ -1,0 +1,186 @@
+"""AstrBot 事件入口的纯逻辑部分，便于用假事件做单元测试。"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .config import PluginConfig
+
+COMMAND_PREFIX = "/工作秘书"
+
+
+class EventHandler:
+    def __init__(self, *, service: Any, config: PluginConfig, logger: Any) -> None:
+        self.service = service
+        self.config = config
+        self.logger = logger
+
+    async def handle(self, event: Any) -> None:
+        """处理一个 aiocqhttp 事件；不会 yield，也不会向群发送任何内容。"""
+        try:
+            await self._dispatch(event)
+        except Exception as exc:
+            # 异常也不能让 AstrBot 把错误回复发到受监控群。
+            self.logger.error("处理事件异常: %s", type(exc).__name__)
+            try:
+                if event.is_private_chat():
+                    text = str(getattr(event, "message_str", "") or "")
+                    if text.strip().startswith(COMMAND_PREFIX):
+                        event.stop_event()
+                else:
+                    group_id = str(event.get_group_id() or "")
+                    if self.config.enabled and group_id in self.config.monitored_groups:
+                        event.stop_event()
+            except Exception:
+                pass
+
+    async def _dispatch(self, event: Any) -> None:
+        try:
+            if event.get_platform_name() != "aiocqhttp":
+                return
+        except Exception:
+            return
+
+        if event.is_private_chat():
+            await self._handle_private(event)
+            return
+
+        group_id = str(event.get_group_id() or "")
+        if not group_id:
+            return
+        if not self.config.enabled or group_id not in self.config.monitored_groups:
+            return
+        if self.config.collection_ready:
+            try:
+                self.service.capture_group_event(event)
+            except Exception as exc:
+                # 不记录聊天正文，只记录异常类型。
+                self.logger.error(
+                    "记录群事件失败 group=%s: %s",
+                    group_id,
+                    type(exc).__name__,
+                )
+        # 受监控群：记录完成后立即切断事件传播，绝不向群发送任何回复。
+        event.stop_event()
+
+    async def _handle_private(self, event: Any) -> None:
+        target_qq = self.config.target_qq
+        if not target_qq:
+            return
+        try:
+            sender_id = str(event.get_sender_id() or "")
+        except Exception:
+            return
+        if sender_id != target_qq:
+            return
+
+        platform_id = str(event.get_platform_id())
+        self_id = str(event.get_self_id() or "")
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        self.service.learn_binding(
+            platform_id=platform_id,
+            self_id=self_id,
+            target_qq=target_qq,
+            umo=umo,
+        )
+        text = str(
+            (event.get_message_str() if callable(getattr(event, "get_message_str", None)) else "")
+            or getattr(event, "message_str", "")
+            or "",
+        ).strip()
+        if not text.startswith(COMMAND_PREFIX):
+            return
+        await self._handle_command(
+            event,
+            platform_id=platform_id,
+            self_id=self_id,
+            target_qq=target_qq,
+            text=text,
+        )
+        event.stop_event()
+
+    async def _reply(self, *, platform_id: str, self_id: str, target_qq: str, text: str) -> bool:
+        ok, _, error = await self.service.send_private_reply(
+            platform_id=platform_id,
+            self_id=self_id,
+            target_qq=target_qq,
+            text=text,
+        )
+        if not ok:
+            self.logger.warning("私聊回复失败：%s", (error or "unknown")[:200])
+        return ok
+
+    async def _handle_command(
+        self,
+        event: Any,
+        *,
+        platform_id: str,
+        self_id: str,
+        target_qq: str,
+        text: str,
+    ) -> None:
+        rest = text[len(COMMAND_PREFIX) :].strip()
+        if not rest:
+            rest = "状态"
+        command, _, _argument = rest.partition(" ")
+        command = command.strip()
+
+        if command == "状态":
+            await self._reply(
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+                text=await self.service.status_text(),
+            )
+            return
+
+        if command == "绑定":
+            await self._reply(
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+                text="【工作秘书】已绑定当前私聊会话。后续摘要只会发送到这个与你的 QQ 的私聊。",
+            )
+            return
+
+        if command == "立即汇总":
+            ok, message = self.service.trigger_now()
+            await self._reply(
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+                text=(
+                    "【工作秘书】已开始汇总当前时间窗，完成后会逐条私聊发送。"
+                    if ok
+                    else f"【工作秘书】无法立即汇总：{message}"
+                ),
+            )
+            return
+
+        if command == "测试推送":
+            ok, error = await self.service.test_push(
+                platform_id=platform_id,
+                self_id=self_id,
+                target_qq=target_qq,
+            )
+            if not ok:
+                await self._reply(
+                    platform_id=platform_id,
+                    self_id=self_id,
+                    target_qq=target_qq,
+                    text=f"【工作秘书】测试推送失败：{error or '未知错误'}",
+                )
+            return
+
+        await self._reply(
+            platform_id=platform_id,
+            self_id=self_id,
+            target_qq=target_qq,
+            text=(
+                "【工作秘书】可用命令：\n"
+                "/工作秘书 状态\n"
+                "/工作秘书 绑定\n"
+                "/工作秘书 立即汇总\n"
+                "/工作秘书 测试推送"
+            ),
+        )

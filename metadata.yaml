@@ -1,0 +1,9 @@
+name: astrbot_plugin_qq_digest
+display_name: QQ 群消息定时摘要
+desc: 安静采集指定 QQ 群的全部消息、公告与群文件元数据，定时由 DeepSeek 筛选重点，并只把摘要私聊发送给指定用户本人。
+short_desc: QQ 群消息定时摘要（仅本人私聊）
+version: 0.1.0
+author: MsgCollector contributors
+support_platforms:
+  - aiocqhttp
+astrbot_version: ">=4.26,<4.31"

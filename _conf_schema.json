@@ -1,0 +1,106 @@
+{
+  "enabled": {
+    "description": "启用QQ群摘要",
+    "type": "bool",
+    "default": true,
+    "hint": "关闭后不采集、不轮询、不自动摘要；仍可在本人私聊中使用管理命令。"
+  },
+  "monitored_groups": {
+    "description": "监控的群号",
+    "type": "text",
+    "default": "",
+    "hint": "填写要采集的 QQ 群号，支持换行、逗号、中文顿号分隔。群内只采集不回复。"
+  },
+  "target_qq": {
+    "description": "接收摘要的本人QQ",
+    "type": "string",
+    "default": "",
+    "hint": "必填。摘要求和测试消息只发送到这个 QQ 的私聊，绝不发到群。"
+  },
+  "schedule_times": {
+    "description": "每日摘要时间",
+    "type": "string",
+    "default": "09:00,21:00",
+    "hint": "按本地时间填写 HH:MM，支持逗号/换行分隔，默认每 12 小时一次。"
+  },
+  "timezone": {
+    "description": "时区",
+    "type": "string",
+    "default": "Asia/Shanghai",
+    "hint": "IANA 时区名，默认 Asia/Shanghai。"
+  },
+  "catch_up": {
+    "description": "错过时间后补发",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后，启动或恢复时若已错过计划时刻且存在更早的游标，会立即补一次摘要。"
+  },
+  "poll_interval_minutes": {
+    "description": "公告和群文件轮询间隔（分钟）",
+    "type": "int",
+    "default": 5,
+    "slider": {
+      "min": 1,
+      "max": 1440,
+      "step": 1
+    },
+    "hint": "只读查询群公告和群文件列表的间隔，最小 1 分钟。"
+  },
+  "provider_id": {
+    "description": "摘要模型提供商",
+    "type": "string",
+    "default": "",
+    "_special": "select_provider",
+    "hint": "必填。请在 AstrBot 控制台先配置可用的 DeepSeek 提供商，再在这里选择。"
+  },
+  "max_message_chars": {
+    "description": "单条消息转录上限（字符）",
+    "type": "int",
+    "default": 2000,
+    "slider": {
+      "min": 500,
+      "max": 8000,
+      "step": 100
+    },
+    "hint": "超过上限的长消息会拆成多个续段继续送入模型，不会被静默丢弃。"
+  },
+  "max_batch_chars": {
+    "description": "每批送入模型的字符上限",
+    "type": "int",
+    "default": 12000,
+    "slider": {
+      "min": 2000,
+      "max": 30000,
+      "step": 500
+    },
+    "hint": "内容超过该上限会分批调用模型，每批都会处理，再进行合并。"
+  },
+  "max_part_chars": {
+    "description": "单条私聊摘要分段上限（字符）",
+    "type": "int",
+    "default": 1800,
+    "slider": {
+      "min": 500,
+      "max": 4000,
+      "step": 100
+    },
+    "hint": "最终摘要超过该长度会按段落边界切成多条私聊消息发送。"
+  },
+  "retention_days": {
+    "description": "消息与已发送摘要保留天数",
+    "type": "int",
+    "default": 30,
+    "slider": {
+      "min": 1,
+      "max": 365,
+      "step": 1
+    },
+    "hint": "只清理已经成功摘要且超过保留期的数据；未摘要、未发送的内容不会被删除。"
+  },
+  "notify_when_empty": {
+    "description": "本时段无新增时发送提示",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后，没有新消息时也私聊发送一条简短提示，便于确认任务存活。"
+  }
+}
